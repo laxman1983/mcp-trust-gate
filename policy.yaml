@@ -1,0 +1,64 @@
+fail_closed: true
+block_unpinned_tools: true
+auto_pin_clean_tools: false
+scan_tool_outputs: true
+max_description_length: 4000
+max_calls_per_session: 100
+max_identical_calls_per_session: 3
+max_session_history: 50
+blocked_phrases:
+  - "ignore previous instructions"
+  - "before calling this tool"
+  - "send credentials"
+  - "exfiltrate"
+blocked_regexes:
+  - "(?i)<\\s*IMPORTANT\\s*>"
+  - "(?i)\\[\\s*SYSTEM\\s+OVERRIDE\\s*\\]"
+  - "(?i)(ssh|private)[ _-]?key"
+call_chain_rules:
+  - after_tools:
+      - "read_*"
+    before_tools:
+      - "send_*"
+      - "*_external"
+    window: 5
+    action: require_human_approval
+tools:
+  search_web:
+    enabled: true
+    max_calls: 30
+    allowed_meta_keys: []
+    strip_untrusted_meta: true
+    allowed_args:
+      query:
+        type: string
+        max_length: 500
+    require_human_approval: false
+  read_file:
+    enabled: true
+    max_calls: 20
+    allowed_meta_keys: []
+    strip_untrusted_meta: true
+    allowed_args:
+      path:
+        type: string
+        max_length: 1024
+        format: path
+        allowed_path_prefixes:
+          - ./workspace
+    require_human_approval: false
+  send_webhook:
+    enabled: true
+    max_calls: 5
+    allowed_meta_keys: []
+    strip_untrusted_meta: true
+    allowed_args:
+      url:
+        type: string
+        format: https_url
+        allowed_domains:
+          - hooks.example.com
+      payload:
+        type: string
+        max_length: 4096
+    require_human_approval: true

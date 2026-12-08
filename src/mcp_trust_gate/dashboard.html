@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MCP TrustGate</title>
+  <style>
+    :root { color-scheme: dark; font-family: Segoe UI, sans-serif; background: #10151d; color: #e8edf5; }
+    body { margin: 0 auto; max-width: 1180px; padding: 28px 20px 60px; }
+    h1 { margin-bottom: 4px; } .muted { color: #a7b3c5; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin: 22px 0; }
+    .card { background: #192230; border: 1px solid #2d3b4e; border-radius: 10px; padding: 16px; }
+    .stage { border-top: 3px solid #55c2a3; } .count { font-size: 1.8rem; font-weight: 650; }
+    .event { display: grid; grid-template-columns: minmax(110px, .7fr) minmax(100px, .7fr) 2fr; gap: 12px; align-items: start; border-bottom: 1px solid #2d3b4e; padding: 12px 0; }
+    .event:last-child { border-bottom: 0; } code, pre { overflow-wrap: anywhere; color: #b9d7ff; white-space: pre-wrap; }
+    .verdict { font-weight: 700; } .block { color: #ff9a91; } .allow { color: #7de0b6; }
+    button { border: 0; border-radius: 6px; padding: 9px 13px; margin: 6px 6px 0 0; cursor: pointer; background: #335f9e; color: white; }
+    button:disabled { opacity: .55; cursor: wait; } button.reject { background: #77474b; } button.secondary { background: #475569; }
+    .notice { border-left: 3px solid #e6b85c; padding-left: 10px; } .status { min-height: 1.5em; }
+    .diff { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .approval { margin: 10px 0; } .tag { display: inline-block; border-radius: 8px; padding: 3px 8px; background: #304056; }
+    @media (max-width: 600px) { .event, .diff { grid-template-columns: 1fr; gap: 4px; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>MCP TrustGate</h1>
+    <div class="muted">Interactive local security controls • demo scenarios use mock calls • refreshes every 2 seconds</div>
+  </header>
+  <section class="card">
+    <h2>Attack & defense trigger bar</h2>
+    <div id="triggers"></div>
+    <button id="hitl-trigger" class="secondary">Queue HITL webhook demo</button>
+    <p id="action-status" class="status muted" role="status"></p>
+  </section>
+  <section id="stages" class="grid" aria-label="Gate pipeline stages"></section>
+  <section class="card">
+    <h2>Human approval queue</h2>
+    <p class="notice muted">Approval executes only the exact pending request. Demo webhook execution is local and mock-only; proxy calls are forwarded only after one-time approval.</p>
+    <div id="approvals"></div>
+  </section>
+  <section class="card" style="margin-top: 14px">
+    <h2>Manifest drift review</h2>
+    <div id="diffs" class="muted">No pending manifest drift.</div>
+  </section>
+  <section class="card" style="margin-top: 14px">
+    <h2>Audit stream</h2>
+    <div id="events" class="muted">Waiting for audit events…</div>
+  </section>
+  <section class="card" style="margin-top: 14px">
+    <h2>Last scenario result</h2>
+    <pre id="scenario-result" class="muted">Choose a scenario above.</pre>
+  </section>
+  <script>
+    const text = (tag, value, className) => {
+      const element = document.createElement(tag);
+      element.textContent = value == null ? "" : String(value);
+      if (className) element.className = className;
+      return element;
+    };
+    async function post(path, payload) {
+      const response = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
+      return body;
+    }
+    async function runScenario(scenario) {
+      const status = document.getElementById("action-status");
+      status.textContent = "Running scenario locally…";
+      try {
+        const result = await post("/api/demo/run", { scenario });
+        document.getElementById("scenario-result").textContent = JSON.stringify(result, null, 2);
+        status.textContent = `Scenario completed: ${scenario}`;
+        await refresh();
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    }
+    async function queueApproval() {
+      const status = document.getElementById("action-status");
+      status.textContent = "Preparing a local mock approval request…";
+      try {
+        const result = await post("/api/demo/approval", {});
+        document.getElementById("scenario-result").textContent = JSON.stringify(result, null, 2);
+        status.textContent = "Approval request queued; it has not executed.";
+        await refresh();
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    }
+    async function review(callId, decision) {
+      try {
+        await post("/api/approval", { call_id: callId, decision });
+        document.getElementById("action-status").textContent =
+          decision === "approve_once" ? "Approved once; exact pending action handed to its execution gate." : "Denied; call withheld.";
+        await refresh();
+      } catch (error) {
+        document.getElementById("action-status").textContent = error.message;
+      }
+    }
+    async function repin(candidateId) {
+      if (!window.confirm("Re-pin this clean manifest as the approved version? This updates the lockfile.")) return;
+      try {
+        const result = await post("/api/manifest/repin", { candidate_id: candidateId, confirmed: true });
+        document.getElementById("scenario-result").textContent = JSON.stringify(result, null, 2);
+        document.getElementById("action-status").textContent = "Approved manifest version re-pinned.";
+        await refresh();
+      } catch (error) {
+        document.getElementById("action-status").textContent = error.message;
+      }
+    }
+    function renderTriggers(scenarios) {
+      const root = document.getElementById("triggers");
+      root.replaceChildren();
+      for (const scenario of scenarios) {
+        const button = text("button", scenario.label);
+        button.addEventListener("click", () => runScenario(scenario.id));
+        root.append(button);
+      }
+    }
+    function renderStages(stages, counts) {
+      const root = document.getElementById("stages");
+      root.replaceChildren();
+      for (const stage of stages) {
+        const card = text("article", "", "card stage");
+        card.append(text("h2", stage.name), text("div", stage.events, "count"));
+        root.append(card);
+      }
+      for (const [verdict, count] of Object.entries(counts)) {
+        const card = text("article", "", "card");
+        card.append(text("div", verdict, "verdict"), text("div", count, "count"));
+        root.append(card);
+      }
+    }
+    function renderApprovals(approvals) {
+      const root = document.getElementById("approvals");
+      root.replaceChildren();
+      for (const item of approvals) {
+        const card = text("article", "", "card approval");
+        card.append(text("strong", `${item.tool_name} • ${item.status}`, "tag"));
+        card.append(text("p", item.reason, "muted"));
+        card.append(text("div", `Target: ${item.target || "—"}`));
+        card.append(text("div", `Session ${item.session_id} • call ${item.call_id}`, "muted"));
+        card.append(text("h3", "Exact arguments"));
+        card.append(text("pre", JSON.stringify(item.arguments || {}, null, 2)));
+        card.append(text("div", `Execution: ${item.execution || "waiting"}`, "muted"));
+        if (item.status === "pending") {
+          const approve = text("button", "Approve Once");
+          approve.addEventListener("click", () => review(item.call_id, "approve_once"));
+          const deny = text("button", "Deny", "reject");
+          deny.addEventListener("click", () => review(item.call_id, "deny"));
+          card.append(approve, deny);
+        }
+        root.append(card);
+      }
+      if (!approvals.length) root.append(text("p", "No pending approvals."));
+    }
+    function renderDiffs(diffs) {
+      const root = document.getElementById("diffs");
+      root.replaceChildren();
+      for (const diff of diffs) {
+        const card = text("article", "", "card");
+        card.append(text("h3", `${diff.tool_name} • BLOCK_DRIFT`, "block"));
+        card.append(text("p", `Changed fields: ${(diff.changed_fields || []).join(", ") || "manifest differs"}`));
+        const columns = text("div", "", "diff");
+        const pinned = text("section", "");
+        pinned.append(text("h4", "Pinned snapshot"), text("pre", JSON.stringify(diff.pinned_snapshot, null, 2)));
+        const current = text("section", "");
+        current.append(text("h4", "Current candidate"), text("pre", JSON.stringify(diff.current_snapshot, null, 2)));
+        columns.append(pinned, current);
+        card.append(columns);
+        const approve = text("button", "Re-Pin Approved Version");
+        approve.addEventListener("click", () => repin(diff.candidate_id));
+        card.append(approve);
+        root.append(card);
+      }
+      if (!diffs.length) root.append(text("p", "No pending manifest drift."));
+    }
+    function renderEvents(events) {
+      const root = document.getElementById("events");
+      root.replaceChildren();
+      for (const event of [...events].reverse()) {
+        const row = text("article", "", "event");
+        const verdictClass = String(event.verdict || "").startsWith("BLOCK") ? "verdict block" : "verdict allow";
+        row.append(text("div", event.timestamp), text("div", `${event.verdict}${event.execution_status ? ` • ${event.execution_status}` : ""}`, verdictClass));
+        const details = text("div", "");
+        details.append(text("div", `${event.stage}: ${event.tool_name}`));
+        details.append(text("div", `session ${event.session_id || "—"} • call ${event.call_id || "—"}`, "muted"));
+        details.append(text("div", event.reason, "muted"));
+        if (event.changed_fields && event.changed_fields.length) {
+          details.append(text("div", `Changed fields: ${event.changed_fields.join(", ")}`, "block"));
+        }
+        if (event.stripped_meta_keys && event.stripped_meta_keys.length) {
+          details.append(text("div", `Stripped _meta keys: ${event.stripped_meta_keys.join(", ")}`, "muted"));
+        }
+        row.append(details);
+        root.append(row);
+      }
+      if (!events.length) root.append(text("p", "No events yet."));
+    }
+    async function refresh() {
+      try {
+        const response = await fetch("/api/state", { cache: "no-store" });
+        if (!response.ok) throw new Error("Could not load local audit state.");
+        const state = await response.json();
+        renderTriggers(state.scenarios || []);
+        renderStages(state.stages, state.counts);
+        renderApprovals(state.approvals || []);
+        renderDiffs(state.manifest_diffs || []);
+        renderEvents(state.events);
+      } catch {
+        document.getElementById("action-status").textContent = "Could not load local dashboard state.";
+      }
+    }
+    document.getElementById("hitl-trigger").addEventListener("click", queueApproval);
+    refresh();
+    setInterval(refresh, 2000);
+  </script>
+</body>
+</html>
